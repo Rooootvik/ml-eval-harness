@@ -1,0 +1,5 @@
+{
+  "id": "sample_tabular_split",
+  "grader": "leakage_check",
+  "default_submission": "solution.py"
+}
