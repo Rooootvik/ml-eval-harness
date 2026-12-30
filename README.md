@@ -77,6 +77,8 @@ Output for the leaky example:
 | Fit on the test split | `fit-on-non-train-data` |
 | Rename the import (`StandardScaler as Z`) | still detected |
 | Hide the scaler inside a `Pipeline` | still detected |
+| Use `scale()` or `minmax_scale()` instead of a scaler class | still detected |
+| Create the scaler with `.fit(train)`, then refit on everything | `fit-on-non-train-data` |
 | Reassign a training variable to full data | `fit-on-non-train-data` |
 | `random_state=None` | `unseeded-randomness` |
 | Submit code that does not parse | `unparseable` |
@@ -92,8 +94,7 @@ Design rules:
 This is a small static check, not a proof. A passing result means none of these
 rules fired. It does not catch:
 
-- function-style preprocessing such as `sklearn.preprocessing.scale(X)`, or
-  statistics computed by hand with NumPy or pandas;
+- statistics computed by hand with NumPy or pandas;
 - transformers outside the list in `leakage_check.py`, or ones built by factories;
 - data flow through containers, function returns, or other files;
 - temporal or group leakage;

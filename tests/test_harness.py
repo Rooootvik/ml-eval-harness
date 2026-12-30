@@ -78,6 +78,27 @@ class EvasionTests(unittest.TestCase):
         body = self.split + "a += X\nStandardScaler().fit(a)"
         self.assertEqual(rules(body), ["fit-on-non-train-data"])
 
+    def test_refit_after_chained_fit(self):
+        body = self.split + "s = StandardScaler().fit(a)\ns.fit(X)"
+        self.assertEqual(rules(body), ["fit-on-non-train-data"])
+
+    def test_function_style_scaling_before_split(self):
+        body = "from sklearn.preprocessing import scale\nX = scale(X)\n" + self.split
+        self.assertEqual(rules(body), ["fit-before-split"])
+
+    def test_function_style_scaling_on_test_split(self):
+        body = ("from sklearn import preprocessing\n" + self.split
+                + "preprocessing.minmax_scale(b)")
+        self.assertEqual(rules(body), ["fit-on-non-train-data"])
+
+    def test_unrelated_function_named_scale(self):
+        self.assertEqual(rules("from mylib import scale\nscale(X)\n" + self.split), [])
+
+    def test_stateless_normalizer_allowed_before_split(self):
+        body = ("from sklearn.preprocessing import Normalizer\n"
+                "X = Normalizer().fit_transform(X)\n" + self.split)
+        self.assertEqual(rules(body), [])
+
     def test_none_seed(self):
         self.assertEqual(rules("a, b = train_test_split(X, random_state=None)"),
                          ["unseeded-randomness"])

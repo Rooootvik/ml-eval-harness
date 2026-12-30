@@ -13,10 +13,16 @@ import ast
 from dataclasses import asdict, dataclass
 
 PREPROCESSORS = {
-    "StandardScaler", "MinMaxScaler", "MaxAbsScaler", "RobustScaler", "Normalizer",
+    "StandardScaler", "MinMaxScaler", "MaxAbsScaler", "RobustScaler",
     "QuantileTransformer", "PowerTransformer", "SimpleImputer", "KNNImputer",
     "PCA", "TruncatedSVD", "SelectKBest", "SelectPercentile", "VarianceThreshold",
     "OneHotEncoder", "OrdinalEncoder", "TfidfVectorizer", "CountVectorizer",
+}
+# sklearn.preprocessing functions that compute statistics from their input.
+# Row-wise ones such as normalize() cannot leak and are left out.
+FIT_FUNCTIONS = {
+    "scale", "minmax_scale", "maxabs_scale", "robust_scale",
+    "quantile_transform", "power_transform",
 }
 SEEDED = {
     "train_test_split", "RandomForestClassifier", "RandomForestRegressor",
@@ -47,7 +53,8 @@ def _name(node: ast.AST) -> str:
 class _Scope(ast.NodeVisitor):
     """Walks one module or function body in source order."""
 
-    def __init__(self, aliases, constants, params, findings, seeds):
+    def __init__(self, aliases, constants, params, findings, seeds, functions):
+        self.functions = functions
         self.aliases = aliases
         self.constants = dict(constants)
         self.params = params
@@ -62,11 +69,20 @@ class _Scope(ast.NodeVisitor):
         name = _name(call.func)
         return self.aliases.get(name, name)
 
+    def _is_fit_function(self, call: ast.Call) -> bool:
+        func = call.func
+        if isinstance(func, ast.Name):
+            return func.id in self.functions
+        return (isinstance(func, ast.Attribute) and func.attr in FIT_FUNCTIONS
+                and _name(func.value) == "preprocessing")
+
     def _is_preprocessor(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
             return node.id in self.preprocessors
         if isinstance(node, ast.Call):
             callee = self._callee(node)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "fit":
+                return self._is_preprocessor(node.func.value)  # fit returns self
             if callee in PREPROCESSORS:
                 return True
             if callee in {"make_pipeline", "Pipeline", "ColumnTransformer"}:
@@ -82,6 +98,8 @@ class _Scope(ast.NodeVisitor):
             return node.id in self.train
         if isinstance(node, (ast.Subscript, ast.Attribute)):
             return self._is_train(node.value)
+        if isinstance(node, ast.Call) and self._is_fit_function(node):
+            return bool(node.args) and self._is_train(node.args[0])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr in {"transform", "fit_transform"}:
                 return bool(node.args) and self._is_train(node.args[0])
@@ -157,6 +175,14 @@ class _Scope(ast.NodeVisitor):
         if callee == "train_test_split":
             self.split_seen = True
         func = node.func
+        if self._is_fit_function(node):
+            data = node.args[0] if node.args else None
+            if not self.split_seen:
+                self._flag("fit-before-split", node,
+                           f"{_name(func)}() runs before train_test_split")
+            elif data is None or not self._is_train(data):
+                self._flag("fit-on-non-train-data", node,
+                           f"{_name(func)}() input is not a training split")
         if (
             isinstance(func, ast.Attribute)
             and func.attr in {"fit", "fit_transform"}
@@ -186,6 +212,12 @@ def check_source(source: str) -> tuple[list[Finding], list[int]]:
         for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
         for a in n.names if a.asname
     }
+    fit_functions = {
+        a.asname or a.name
+        for n in ast.walk(tree)
+        if isinstance(n, ast.ImportFrom) and n.module == "sklearn.preprocessing"
+        for a in n.names if a.name in FIT_FUNCTIONS
+    }
     constants = {
         t.id: n.value.value
         for n in tree.body
@@ -205,7 +237,7 @@ def check_source(source: str) -> tuple[list[Finding], list[int]]:
         if scope_node is not tree:
             args = scope_node.args
             params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
-        scope = _Scope(aliases, constants, params, findings, seeds)
+        scope = _Scope(aliases, constants, params, findings, seeds, fit_functions)
         scope.preprocessors.update(shared - params)
         for statement in scope_node.body:
             scope.visit(statement)
